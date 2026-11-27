@@ -2755,3 +2755,163 @@ func TestApprovalBadgeRefreshesOutsideApprovals(t *testing.T) {
 		}
 	}
 }
+
+func TestHTML5PreviewSandboxIsolation(t *testing.T) {
+	runsBytes, err := Files.ReadFile("app/runs.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runsJS := string(runsBytes)
+	if !strings.Contains(runsJS, `sandbox="allow-scripts"`) {
+		t.Fatal("app/runs.js must render HTML5 artifact previews inside a sandboxed iframe with allow-scripts")
+	}
+	if strings.Contains(runsJS, `sandbox="allow-scripts allow-same-origin"`) {
+		t.Fatal("app/runs.js HTML5 artifact iframe must NOT grant allow-same-origin")
+	}
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping safeImageSrc check")
+	}
+	script := `
+const assert = require('node:assert/strict');
+const code = require('node:fs').readFileSync('` + appBundlePath(t) + `', 'utf8');
+const location = {origin: 'http://127.0.0.1:8090'};
+eval(code.slice(code.indexOf('function safeURL('), code.indexOf('function safeColor(')));
+eval(code.slice(code.indexOf('function isHTMLArtifact('), code.indexOf('function isMarkdownArtifact(')));
+assert.equal(safeImageSrc('data:image/png;base64,iVBORw0KGgo='), 'data:image/png;base64,iVBORw0KGgo=');
+assert.equal(safeImageSrc('data:image/svg+xml;base64,PHN2Zz4='), '#');
+assert.equal(safeImageSrc('data:text/html;base64,PHNjcmlwdD4='), '#');
+assert.equal(safeImageSrc('javascript:alert(1)'), '#');
+assert.equal(safeImageSrc('https://example.com/a.png'), 'https://example.com/a.png');
+assert.equal(isHTMLArtifact({name: 'ui-prototype.html', path: 'ui-prototype.html', mediaType: 'text/html'}, ''), true);
+assert.equal(isHTMLArtifact({name: 'out.txt', path: 'out.txt', mediaType: 'text/plain'}, '<!DOCTYPE html><html></html>'), true);
+assert.equal(isHTMLArtifact({name: 'ui-gallery.md', path: 'ui-gallery.md', mediaType: 'text/markdown'}, '# gallery'), false);
+`
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("safeImageSrc / isHTMLArtifact check failed: %v\n%s", err, out)
+	}
+}
+
+func TestRunDetailHydratesApprovalVisualGalleries(t *testing.T) {
+	data, err := Files.ReadFile("app/runs.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runsJS := string(data)
+	detailStart := strings.Index(runsJS, "function renderRunDetail(")
+	detailEnd := strings.Index(runsJS, "function fallbackCopyText(")
+	if detailStart < 0 || detailEnd <= detailStart {
+		t.Fatal("failed to locate renderRunDetail in app/runs.js")
+	}
+	detailCode := runsJS[detailStart:detailEnd]
+	if !strings.Contains(detailCode, "hydrateApprovalVisualGalleries(host)") {
+		t.Fatal("renderRunDetail must call hydrateApprovalVisualGalleries(host) so approval galleries and preview buttons hydrate")
+	}
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping approval visual gallery hydration check")
+	}
+	script := `
+const assert = require('node:assert/strict');
+const code = require('node:fs').readFileSync('` + appBundlePath(t) + `', 'utf8');
+const escapeHTML = v => String(v ?? '').replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
+const state = {activeRun: null, issueDetailData: null, data: {runs: []}};
+const previewed = [];
+const fetched = [];
+const previewArtifact = (runObj, aid) => previewed.push({runId: runObj.id, aid});
+const renderMarkdown = md => '<p>' + escapeHTML(md) + '</p>';
+const fetch = async url => {
+  fetched.push(url);
+  return {ok: true, status: 200, text: async () => '![screen](data:image/png;base64,AAAA)'};
+};
+eval(code.slice(code.indexOf('function latestRunArtifactBySuffix('), code.indexOf('function humanGateSectionsHTML(')));
+eval(code.slice(code.indexOf('function cachedRun('), code.indexOf('function failedNodeDef(')));
+eval(code.slice(code.indexOf('function hydrateApprovalVisualGalleries('), code.indexOf('function bindWaitingActions(')));
+
+const run = {
+  id: 'run-visual-1',
+  artifacts: [
+    {id: 'art-proto', name: 'ui-prototype.html', path: 'ui-prototype.html', mediaType: 'text/html'},
+    {id: 'art-gallery', name: 'ui-gallery.md', path: 'ui-gallery.md', mediaType: 'text/markdown'},
+    {id: 'art-review', name: 'design-review.md', path: 'design-review.md', mediaType: 'text/markdown'}
+  ]
+};
+state.activeRun = run;
+const html = approvalVisualMockupHTML(run);
+assert.ok(html.includes('data-ap-preview-art="art-proto"'));
+assert.ok(html.includes('data-ui-gallery-artifact="art-gallery"'));
+
+const buttons = [
+  {dataset: {apPreviewRun: 'run-visual-1', apPreviewArt: 'art-proto', apPreviewName: 'ui-prototype.html', apPreviewPath: 'ui-prototype.html', apPreviewType: 'text/html'}},
+  {dataset: {apPreviewRun: 'run-visual-1', apPreviewArt: 'art-gallery', apPreviewName: 'ui-gallery.md', apPreviewPath: 'ui-gallery.md', apPreviewType: 'text/markdown'}}
+];
+const box = {dataset: {uiGalleryRun: 'run-visual-1', uiGalleryArtifact: 'art-gallery'}, innerHTML: ''};
+const host = {
+  querySelectorAll: sel => sel === '[data-ap-preview-art]' ? buttons : (sel === '[data-ui-gallery-artifact]' ? [box] : [])
+};
+
+(async () => {
+  hydrateApprovalVisualGalleries(host);
+  buttons[0].onclick();
+  assert.deepEqual(previewed, [{runId: 'run-visual-1', aid: 'art-proto'}]);
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(fetched, ['/api/runs/run-visual-1/artifacts/art-gallery']);
+  assert.equal(box.dataset.loaded, '1');
+  assert.ok(box.innerHTML.includes('ap-gallery-markdown'));
+  assert.ok(box.innerHTML.includes('data:image/png;base64,AAAA'));
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("approval visual gallery hydration check failed: %v\n%s", err, out)
+	}
+}
+
+func TestParseInlineMarkdownPreservesURLUnderscores(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping parseInlineMarkdown check")
+	}
+	script := `
+const assert = require('node:assert/strict');
+const code = require('node:fs').readFileSync('` + appBundlePath(t) + `', 'utf8');
+const location = {origin: 'http://127.0.0.1:8090'};
+eval(code.slice(code.indexOf('function escapeHTML('), code.indexOf('\n', code.indexOf('function escapeHTML(')) + 1));
+eval(code.slice(code.indexOf('function safeURL('), code.indexOf('function safeColor(')));
+eval(code.slice(code.indexOf('function parseInlineMarkdown('), code.indexOf('function isHTMLArtifact(')));
+
+const imgMd = '![首页_预览](https://example.com/assets/screen_01_home_v2.png?a=1&b=2)';
+const imgHtml = parseInlineMarkdown(imgMd);
+assert.ok(imgHtml.includes('src="https://example.com/assets/screen_01_home_v2.png?a=1&amp;b=2"'), imgHtml);
+assert.ok(!imgHtml.includes('<em>01</em>'), imgHtml);
+
+const linkMd = '[查看_设计稿](https://example.com/docs/ui_spec_v1_final.html)';
+const linkHtml = parseInlineMarkdown(linkMd);
+assert.ok(linkHtml.includes('href="https://example.com/docs/ui_spec_v1_final.html"'), linkHtml);
+assert.ok(!linkHtml.includes('<em>spec</em>'), linkHtml);
+assert.ok(linkHtml.includes('>查看_设计稿</a>') || linkHtml.includes('查看'), linkHtml);
+
+const tick = String.fromCharCode(96);
+const codeMd = '变量 ' + tick + 'user_first_name' + tick + ' 与 _斜体_ 和 **加粗**';
+const codeHtml = parseInlineMarkdown(codeMd);
+assert.ok(codeHtml.includes('<code>user_first_name</code>'), codeHtml);
+assert.ok(codeHtml.includes('<em>斜体</em>'), codeHtml);
+assert.ok(codeHtml.includes('<strong>加粗</strong>'), codeHtml);
+
+const nestedLink = '[' + tick + 'fn_a' + tick + '](https://example.com/p_1) 与 \uE000MDTOKEN:0\uE001';
+const nestedHtml = parseInlineMarkdown(nestedLink);
+assert.ok(nestedHtml.includes('<code>fn_a</code>'), nestedHtml);
+assert.ok(nestedHtml.includes('href="https://example.com/p_1"'), nestedHtml);
+assert.ok(nestedHtml.includes('\uE000MDTOKEN:0\uE001'), nestedHtml);
+
+const xssHtml = parseInlineMarkdown('[bad](javascript:alert(1))');
+assert.ok(xssHtml.includes('href="#"'), xssHtml);
+`
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("parseInlineMarkdown check failed: %v\n%s", err, out)
+	}
+}

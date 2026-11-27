@@ -1875,7 +1875,7 @@ function renderRunDetail(r){
   bindRunDetailTabs(r,host);
   bindReviewArtifactActions(host,r);
   host.querySelectorAll('[data-run-node]').forEach(b=>b.onclick=()=>selectRunNode(b.dataset.runNode));host.querySelectorAll('[data-tel-adapter]').forEach(b=>b.onclick=()=>{if((state.runTelemetryAdapter||'live')===b.dataset.telAdapter)return;state.runTelemetryAdapter=b.dataset.telAdapter;state.runTelemetry=null;renderRunDetail(state.activeRun||r)});host.querySelector('[data-logs-load]')?.addEventListener('click',()=>loadRunLogs(pg.runId,pg.nodeId,false));host.querySelector('[data-logs-more]')?.addEventListener('click',()=>loadRunLogs(pg.runId,pg.nodeId,true));host.querySelector('[data-tel-load]')?.addEventListener('click',()=>loadRunTelemetry(pg.runId,pg.nodeId,false));host.querySelector('[data-tel-more]')?.addEventListener('click',()=>loadRunTelemetry(pg.runId,pg.nodeId,true));host.querySelector('[data-open-issue]')?.addEventListener('click',ev=>{ev.preventDefault();ev.stopPropagation();openIssueDetail(ev.currentTarget.dataset.openIssue||issueId,'sop')});host.querySelectorAll('[data-rerun-from-here]').forEach(b=>b.onclick=()=>openRerunFromNode(state.activeRun||r,b.dataset.rerunFromHere));host.querySelector('[data-copy-run]')?.addEventListener('click',()=>copyText(r.id,'Run ID 已复制'));host.querySelector('[data-export-logs]')?.addEventListener('click',()=>downloadRunLogs(r.id));host.querySelector('[data-copy-output]')?.addEventListener('click',()=>copyText(nodeKBSummary?formatRunTextForCopy(displayNodeOutput(nr.output),nodeKBSummary,true):displayNodeOutput(nr.output),'节点输出已复制'));host.querySelector('[data-open-flow]')?.addEventListener('click',()=>{state.workflow=clone(state.data.workflows.find(w=>w.id===r.workflowId)||wf);state.selectedNode=selected?.id||null;switchView('flow');renderAll()});host.querySelector('[data-cancel-run]')?.addEventListener('click',async ()=>{if(await afConfirm({title:'取消运行确认',message:r.status==='queued'?'确定取消排队？此运行将不会启动，之后可删除记录。':'确定取消这次运行？正在执行的节点会被终止。',confirmText:r.status==='queued'?'取消排队':'确认取消',isDanger:true}))runAction(r.id,'cancel',{})});host.querySelector('[data-delete-run]')?.addEventListener('click',()=>deleteRun(r.id));host.querySelectorAll('[data-resume-run]').forEach(b=>b.addEventListener('click',ev=>resumeRun(b.dataset.resumeRun||r.id,ev.currentTarget)));host.querySelectorAll('[data-pass-node]').forEach(b=>b.onclick=()=>passFailedNode(b.dataset.passNode,b.dataset.node,b));host.querySelectorAll('[data-artifact]').forEach(b=>b.onclick=()=>previewArtifact(state.activeRun||r,b.dataset.artifact,b));host.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>runAction(r.id,'approve',withHumanContext({nodeId:b.dataset.approve,context:readHumanContext(b)})));host.querySelectorAll('[data-reject]').forEach(b=>b.onclick=async ()=>{const reason=await afPrompt({title:'打回返工',message:'请输入打回原因：',defaultValue:'验证未通过，请修复后重新提交'});if(reason!==null&&reason!==undefined)runAction(r.id,'reject',withHumanContext({nodeId:b.dataset.reject,targetId:b.dataset.target,reason,context:readHumanContext(b)}))});host.querySelectorAll('[data-retry-node]').forEach(b=>b.onclick=()=>retryWaitingNode(r.id,b.dataset.retryNode,b));host.querySelectorAll('[data-decline-retry]').forEach(b=>b.onclick=()=>declineRetry(r.id,b.dataset.declineRetry));host.querySelectorAll('[data-realign-run]').forEach(b=>b.onclick=()=>realignBaseline(b.dataset.realignRun));
-  host.querySelector('[data-pause-run]')?.addEventListener('click',()=>pauseRun(r.id));bindPausedResumeActions(host);host.querySelectorAll('[data-refresh-run-sop]').forEach(b=>b.onclick=()=>refreshRunSOP(b.dataset.refreshRunSop));
+  host.querySelector('[data-pause-run]')?.addEventListener('click',()=>pauseRun(r.id));bindPausedResumeActions(host);if(typeof hydrateApprovalVisualGalleries==='function')hydrateApprovalVisualGalleries(host);host.querySelectorAll('[data-refresh-run-sop]').forEach(b=>b.onclick=()=>refreshRunSOP(b.dataset.refreshRunSop));
   if(typeof evoDecorateRunDetail==='function')evoDecorateRunDetail(host,r);
   host.dataset.runId=r.id;host.dataset.nodeId=state.selectedRunNode||'';host.dataset.controlSignature=runControlSignature(r);
   host.dataset.issueTitle=ctx.issue?.title||'';
@@ -2534,20 +2534,22 @@ async function previewArtifact(run,artifactId,opener){
     if(signal.aborted)return;
     if(artifactLooksBinary(content)){renderDownloadOnly('无法按文本显示，请下载后查看。');return}
     const isMd=isMarkdownArtifact(artifact, content);
+    const isHtml=!isMd&&typeof isHTMLArtifact==='function'&&isHTMLArtifact(artifact, content);
+    const hasPreview=isMd||isHtml;
     const artReads=artifactKnowledgeReads(run, artifact);
     const artSummary=artReads.length?summarizeRunKnowledgeReads(artReads,[],[{name:artifact.name,path:artifact.path,content}],{scopeToTexts:true}):null;
-    $('#artifactPreviewHeading .artifact-preview-icon').textContent=isMd?'MD':'{}';
-    let viewMode=isMd?'preview':'source';
+    $('#artifactPreviewHeading .artifact-preview-icon').textContent=isHtml?'H5':(isMd?'MD':'{}');
+    let viewMode=hasPreview?'preview':'source';
 
     function renderModal(){
-      const previewHTML=artReads.length?renderMarkdownWithKnowledgeCitations(content,artSummary,true):renderMarkdown(content);
-      const footerHTML=artReads.length?artifactKnowledgeFooterHTML(artReads,artSummary):'';
+      const previewHTML=isHtml?'':(artReads.length?renderMarkdownWithKnowledgeCitations(content,artSummary,true):renderMarkdown(content));
+      const footerHTML=isHtml?'':(artReads.length?artifactKnowledgeFooterHTML(artReads,artSummary):'');
       host.innerHTML=`
         <div class="artifact-preview-toolbar">
           <div class="artifact-toolbar-left">
-            ${isMd ? `
+            ${hasPreview ? `
               <div class="artifact-view-mode">
-                <button type="button" class="artifact-mode-btn ${viewMode==='preview'?'active':''}" data-mode="preview">📖 渲染预览</button>
+                <button type="button" class="artifact-mode-btn ${viewMode==='preview'?'active':''}" data-mode="preview">${isHtml?'🖥️ HTML5 交互预览':'📖 渲染预览'}</button>
                 <button type="button" class="artifact-mode-btn ${viewMode==='source'?'active':''}" data-mode="source">📄 源码</button>
               </div>
             ` : ''}
@@ -2562,7 +2564,11 @@ async function previewArtifact(run,artifactId,opener){
           </div>
         </div>
         <div class="artifact-body">
-          ${viewMode==='preview' ? `<div class="markdown-body">${previewHTML}</div>${footerHTML}` : `<pre class="artifact-content">${escapeHTML(content)}</pre>`}
+          ${viewMode==='preview'
+            ? (isHtml
+                ? `<iframe class="artifact-html-frame" title="${escapeHTML(artifact.name||'HTML5 原型预览')}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escapeHTML(content)}" style="width:100%;min-height:74vh;border:1px solid rgba(15,23,42,0.1);border-radius:10px;background:#fff;"></iframe>`
+                : `<div class="markdown-body">${previewHTML}</div>${footerHTML}`)
+            : `<pre class="artifact-content">${escapeHTML(content)}</pre>`}
         </div>
       `;
 

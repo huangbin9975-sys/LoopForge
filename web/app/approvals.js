@@ -92,6 +92,25 @@ function bindReviewArtifactActions(root,run) {
     };
   });
 }
+function latestRunArtifactBySuffix(run,suffixes){
+  const list=Array.isArray(run?.artifacts)?run.artifacts:[];
+  for(let i=list.length-1;i>=0;i--){
+    const a=list[i],p=String(a?.path||a?.name||'').toLowerCase();
+    if(suffixes.some(s=>p.endsWith(s)))return a;
+  }
+  return null;
+}
+function approvalVisualMockupHTML(run){
+  const gallery=latestRunArtifactBySuffix(run,['ui-gallery.md']);
+  const proto=latestRunArtifactBySuffix(run,['ui-prototype.html','.html']);
+  if(!gallery&&!proto)return '';
+  const rev=latestRunArtifactBySuffix(run,['design-review.md','blueprint-review.md']);
+  const rid=escapeHTML(run?.id||'');
+  const btn=(art,label)=>art?`<button type="button" class="button ghost small" data-ap-preview-run="${rid}" data-ap-preview-art="${escapeHTML(art.id)}" data-ap-preview-name="${escapeHTML(art.name||'')}" data-ap-preview-path="${escapeHTML(art.path||'')}" data-ap-preview-type="${escapeHTML(art.mediaType||'')}">${label}</button>`:'';
+  const actions=[btn(proto,'🖥️ 交互预览 HTML5 原型'),btn(gallery,'🖼️ 独立查看完整效果图集'),btn(rev,'📋 查看内部审美评审报告')].filter(Boolean).join('');
+  const galleryBox=gallery?`<div class="ap-visual-gallery" data-ui-gallery-run="${rid}" data-ui-gallery-artifact="${escapeHTML(gallery.id)}"><p class="callout-text">正在加载 HTML5 完整渲染效果图…</p></div>`:'';
+  return `<div class="callout-section ap-visual-section"><strong class="callout-label">HTML5 完整视觉效果图（经内部评审通过）</strong><div class="ap-visual-actions" style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;">${actions}</div>${galleryBox}</div>`;
+}
 function humanGateSectionsHTML(nr,run,node){
   if(turnsExhausted(nr)){
     return `<div class="callout-section"><strong class="callout-label">说明</strong><p class="callout-text">${escapeHTML(nr?.error||'请确认是否重试本节点。不重试则本节点失败。')}</p></div>`;
@@ -121,6 +140,8 @@ function humanGateSectionsHTML(nr,run,node){
     const err=nr?.error||nr?.feedback||'门禁未通过。请看产物和日志后决定。';
     sections.push(`<div class="callout-section"><strong class="callout-label">判断依据</strong><p class="callout-text">${escapeHTML(err)}</p></div>`);
   }
+  const visual=approvalVisualMockupHTML(run);
+  if(visual)sections.push(visual);
   return sections.join('')+approvalArtifactLinksHTML(run,node);
 }
 // The server rejects write actions from readers; hide the controls so a
@@ -412,6 +433,27 @@ async function refreshRunSOP(runId){
     toast('已更新为最新 LOOP','ok');
   }catch(e){toast(e.message,'err')}
 }
+function hydrateApprovalVisualGalleries(root){
+  if(!root)return;
+  root.querySelectorAll('[data-ap-preview-art]').forEach(b=>b.onclick=()=>{
+    const rid=b.dataset.apPreviewRun,aid=b.dataset.apPreviewArt;
+    const runObj=cachedRun(rid)||{id:rid,artifacts:[{id:aid,name:b.dataset.apPreviewName||aid,path:b.dataset.apPreviewPath||'',mediaType:b.dataset.apPreviewType||'',attempt:1}]};
+    if(typeof previewArtifact==='function')previewArtifact(runObj,aid,b);
+  });
+  root.querySelectorAll('[data-ui-gallery-artifact]').forEach(async box=>{
+    if(box.dataset.loaded==='1')return;
+    box.dataset.loaded='1';
+    const rid=box.dataset.uiGalleryRun,aid=box.dataset.uiGalleryArtifact;
+    try{
+      const res=await fetch(`/api/runs/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(aid)}`);
+      if(!res.ok)throw new Error(`HTTP ${res.status}`);
+      const md=await res.text();
+      box.innerHTML=`<div class="markdown-body ap-gallery-markdown" style="max-height:560px;overflow-y:auto;padding:12px;border:1px solid rgba(15,23,42,0.08);border-radius:10px;background:#fafbfc;">${typeof renderMarkdown==='function'?renderMarkdown(md):escapeHTML(md)}</div>`;
+    }catch(e){
+      box.innerHTML=`<p class="callout-text">效果图加载失败：${escapeHTML(e.message)}</p>`;
+    }
+  });
+}
 function bindWaitingActions(root){
   if(!root)return;
   bindReviewArtifactActions(root);
@@ -422,6 +464,7 @@ function bindWaitingActions(root){
   root.querySelectorAll('[data-decline-retry]').forEach(b=>b.onclick=()=>declineRetry(b.dataset.declineRetry,b.dataset.node));
   bindPausedResumeActions(root);
   root.querySelectorAll('[data-refresh-run-sop]').forEach(b=>b.onclick=()=>refreshRunSOP(b.dataset.refreshRunSop));
+  hydrateApprovalVisualGalleries(root);
 }
 function approvalItems(){
   const waiting=scopedRuns((state.data.runs||[]).filter(r=>{
