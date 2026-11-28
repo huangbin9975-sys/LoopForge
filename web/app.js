@@ -577,6 +577,8 @@ function parseInlineMarkdown(text, allowImages=false){
     tokens.push(html);
     return id;
   };
+  const tokenRe=new RegExp(`\\uE000${tag}:(\\d+)\\uE001`, 'g');
+  const linkFallbacks=new Map();
   const formatText=str=>str
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^A-Za-z0-9_])__([^_\n]+?)__(?![\w])/g, '$1<strong>$2</strong>')
@@ -587,22 +589,26 @@ function parseInlineMarkdown(text, allowImages=false){
   s=s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt, rawUrl)=>{
     const decodedUrl=rawUrl.replace(/&amp;/g, '&').trim();
     const cleanSrc=safeImageSrc(decodedUrl);
-    if(cleanSrc==='#')return allowImages?match:alt;
-    if(allowImages && !/^data:/i.test(cleanSrc)){
-      try{
-        if(new URL(cleanSrc).origin!==location.origin){
-          return stash(`<a href="${escapeHTML(cleanSrc)}" target="_blank" rel="noopener noreferrer">${alt||escapeHTML(decodedUrl)}</a>`);
-        }
-      }catch{}
+    if(cleanSrc==='#')return stash(allowImages?match:alt);
+    if(!/^data:/i.test(cleanSrc)){
+      let sameOrigin=false;
+      try{sameOrigin=new URL(cleanSrc).origin===location.origin;}catch{}
+      if(!sameOrigin){
+        const label=alt||escapeHTML(decodedUrl);
+        const tok=stash(`<a href="${escapeHTML(cleanSrc)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+        linkFallbacks.set(tok, label);
+        return tok;
+      }
     }
-    return stash(`<img class="md-inline-image" src="${escapeHTML(cleanSrc)}" alt="${alt}" loading="lazy" style="max-width:100%;height:auto;display:block;margin:12px 0;border-radius:10px;border:1px solid rgba(15,23,42,0.1);">`);
+    return stash(`<img class="md-inline-image" src="${escapeHTML(cleanSrc)}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer" style="max-width:100%;height:auto;display:block;margin:12px 0;border-radius:10px;border:1px solid rgba(15,23,42,0.1);">`);
   });
   s=s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, rawUrl)=>{
     const cleanUrl=safeURL(rawUrl.replace(/&amp;/g, '&').trim());
-    return stash(`<a href="${escapeHTML(cleanUrl)}" target="_blank" rel="noopener noreferrer">${formatText(label)}</a>`);
+    const safeLabel=formatText(label).replace(tokenRe, tok=>linkFallbacks.get(tok)??tok);
+    return stash(`<a href="${escapeHTML(cleanUrl)}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`);
   });
   s=formatText(s);
-  const tokenRe=new RegExp(`\\uE000${tag}:(\\d+)\\uE001`, 'g');
+  tokenRe.lastIndex=0;
   for(let pass=0; pass<3 && tokenRe.test(s); pass++){
     tokenRe.lastIndex=0;
     s=s.replace(tokenRe, (_, idx)=>tokens[Number(idx)]??'');

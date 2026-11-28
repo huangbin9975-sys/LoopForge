@@ -2821,7 +2821,7 @@ const escapeHTML = v => String(v ?? '').replace(/[&<>'"]/g, c => ({'&':'&amp;','
 const state = {activeRun: null, issueDetailData: null, data: {runs: []}};
 const previewed = [];
 const fetched = [];
-const previewArtifact = (runObj, aid) => previewed.push({runId: runObj.id, aid});
+const previewArtifact = (runObj, aid) => previewed.push({runId: runObj.id, aid, fromFallback: !runObj.workflowSnapshot});
 const renderMarkdown = md => '<p>' + escapeHTML(md) + '</p>';
 const fetch = async url => {
   fetched.push(url);
@@ -2831,8 +2831,17 @@ eval(code.slice(code.indexOf('function latestRunArtifactBySuffix('), code.indexO
 eval(code.slice(code.indexOf('function cachedRun('), code.indexOf('function failedNodeDef(')));
 eval(code.slice(code.indexOf('function hydrateApprovalVisualGalleries('), code.indexOf('function bindWaitingActions(')));
 
+const preferredProto = latestRunArtifactBySuffix({
+  artifacts: [
+    {id: 'art-proto-1', name: 'ui-prototype.html', path: 'ui-prototype.html'},
+    {id: 'art-report-2', name: 'verify-report.html', path: 'verify-report.html'}
+  ]
+}, ['ui-prototype.html', '.html']);
+assert.equal(preferredProto?.id, 'art-proto-1');
+
 const run = {
   id: 'run-visual-1',
+  workflowSnapshot: {nodes: []},
   artifacts: [
     {id: 'art-proto', name: 'ui-prototype.html', path: 'ui-prototype.html', mediaType: 'text/html'},
     {id: 'art-gallery', name: 'ui-gallery.md', path: 'ui-gallery.md', mediaType: 'text/markdown'},
@@ -2846,7 +2855,7 @@ assert.ok(html.includes('data-ui-gallery-artifact="art-gallery"'));
 
 const buttons = [
   {dataset: {apPreviewRun: 'run-visual-1', apPreviewArt: 'art-proto', apPreviewName: 'ui-prototype.html', apPreviewPath: 'ui-prototype.html', apPreviewType: 'text/html'}},
-  {dataset: {apPreviewRun: 'run-visual-1', apPreviewArt: 'art-gallery', apPreviewName: 'ui-gallery.md', apPreviewPath: 'ui-gallery.md', apPreviewType: 'text/markdown'}}
+  {dataset: {apPreviewRun: 'run-visual-1', apPreviewArt: 'art-stale-missing', apPreviewName: 'new-report.html', apPreviewPath: 'new-report.html', apPreviewType: 'text/html'}}
 ];
 const box = {dataset: {uiGalleryRun: 'run-visual-1', uiGalleryArtifact: 'art-gallery'}, innerHTML: ''};
 const host = {
@@ -2856,7 +2865,11 @@ const host = {
 (async () => {
   hydrateApprovalVisualGalleries(host);
   buttons[0].onclick();
-  assert.deepEqual(previewed, [{runId: 'run-visual-1', aid: 'art-proto'}]);
+  buttons[1].onclick();
+  assert.deepEqual(previewed, [
+    {runId: 'run-visual-1', aid: 'art-proto', fromFallback: false},
+    {runId: 'run-visual-1', aid: 'art-stale-missing', fromFallback: true}
+  ]);
   await new Promise(r => setTimeout(r, 0));
   assert.deepEqual(fetched, ['/api/runs/run-visual-1/artifacts/art-gallery']);
   assert.equal(box.dataset.loaded, '1');
@@ -2883,10 +2896,39 @@ eval(code.slice(code.indexOf('function escapeHTML('), code.indexOf('\n', code.in
 eval(code.slice(code.indexOf('function safeURL('), code.indexOf('function safeColor(')));
 eval(code.slice(code.indexOf('function parseInlineMarkdown('), code.indexOf('function isHTMLArtifact(')));
 
-const imgMd = '![首页_预览](https://example.com/assets/screen_01_home_v2.png?a=1&b=2)';
-const imgHtml = parseInlineMarkdown(imgMd);
-assert.ok(imgHtml.includes('src="https://example.com/assets/screen_01_home_v2.png?a=1&amp;b=2"'), imgHtml);
-assert.ok(!imgHtml.includes('<em>01</em>'), imgHtml);
+for (const allowImages of [false, true]) {
+  const crossImgMd = '![tracker](https://evil.example/pixel_01.png)';
+  const crossImgHtml = parseInlineMarkdown(crossImgMd, allowImages);
+  assert.ok(!crossImgHtml.includes('<img'), crossImgHtml);
+  assert.ok(crossImgHtml.includes('<a href="https://evil.example/pixel_01.png" target="_blank" rel="noopener noreferrer">tracker</a>'), crossImgHtml);
+
+  const sameOriginMd = '![首页_预览](http://127.0.0.1:8090/assets/screen_01_home.png?a=1&b=2)';
+  const sameOriginHtml = parseInlineMarkdown(sameOriginMd, allowImages);
+  assert.ok(sameOriginHtml.includes('<img '), sameOriginHtml);
+  assert.ok(sameOriginHtml.includes('src="http://127.0.0.1:8090/assets/screen_01_home.png?a=1&amp;b=2"'), sameOriginHtml);
+  assert.ok(sameOriginHtml.includes('referrerpolicy="no-referrer"'), sameOriginHtml);
+  assert.ok(!sameOriginHtml.includes('<em>01</em>'), sameOriginHtml);
+
+  const dataImgMd = '![内嵌_截图](data:image/png;base64,iVBORw0KGgo=)';
+  const dataImgHtml = parseInlineMarkdown(dataImgMd, allowImages);
+  assert.ok(dataImgHtml.includes('<img '), dataImgHtml);
+  assert.ok(dataImgHtml.includes('src="data:image/png;base64,iVBORw0KGgo="'), dataImgHtml);
+  assert.ok(dataImgHtml.includes('referrerpolicy="no-referrer"'), dataImgHtml);
+
+  const jsImgHtml = parseInlineMarkdown('![x](javascript:alert(1))', allowImages);
+  assert.ok(!jsImgHtml.includes('<a '), jsImgHtml);
+  assert.ok(!jsImgHtml.includes('href="#"'), jsImgHtml);
+  assert.ok(!jsImgHtml.includes('<img'), jsImgHtml);
+
+  const nestedCrossHtml = parseInlineMarkdown('[![alt_1](https://evil.example/img_1.png)](https://example.com/link_1)', allowImages);
+  assert.ok(nestedCrossHtml.includes('<a href="https://example.com/link_1" target="_blank" rel="noopener noreferrer">alt_1</a>'), nestedCrossHtml);
+  assert.equal((nestedCrossHtml.match(/<a /g) || []).length, 1, nestedCrossHtml);
+  assert.ok(!nestedCrossHtml.includes('</a></a>'), nestedCrossHtml);
+
+  const nestedSameHtml = parseInlineMarkdown('[![alt_1](http://127.0.0.1:8090/img_1.png)](https://example.com/link_1)', allowImages);
+  assert.ok(nestedSameHtml.includes('<a href="https://example.com/link_1" target="_blank" rel="noopener noreferrer"><img '), nestedSameHtml);
+  assert.ok(nestedSameHtml.includes('referrerpolicy="no-referrer"'), nestedSameHtml);
+}
 
 const linkMd = '[查看_设计稿](https://example.com/docs/ui_spec_v1_final.html)';
 const linkHtml = parseInlineMarkdown(linkMd);

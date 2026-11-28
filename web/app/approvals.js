@@ -94,9 +94,12 @@ function bindReviewArtifactActions(root,run) {
 }
 function latestRunArtifactBySuffix(run,suffixes){
   const list=Array.isArray(run?.artifacts)?run.artifacts:[];
-  for(let i=list.length-1;i>=0;i--){
-    const a=list[i],p=String(a?.path||a?.name||'').toLowerCase();
-    if(suffixes.some(s=>p.endsWith(s)))return a;
+  for(const suffix of suffixes||[]){
+    const target=String(suffix||'').toLowerCase();
+    for(let i=list.length-1;i>=0;i--){
+      const a=list[i],p=String(a?.path||a?.name||'').toLowerCase();
+      if(p.endsWith(target))return a;
+    }
   }
   return null;
 }
@@ -437,7 +440,8 @@ function hydrateApprovalVisualGalleries(root){
   if(!root)return;
   root.querySelectorAll('[data-ap-preview-art]').forEach(b=>b.onclick=()=>{
     const rid=b.dataset.apPreviewRun,aid=b.dataset.apPreviewArt;
-    const runObj=cachedRun(rid)||{id:rid,artifacts:[{id:aid,name:b.dataset.apPreviewName||aid,path:b.dataset.apPreviewPath||'',mediaType:b.dataset.apPreviewType||'',attempt:1}]};
+    const cached=cachedRun(rid);
+    const runObj=cached?.artifacts?.some(a=>a.id===aid)?cached:{id:rid,artifacts:[{id:aid,name:b.dataset.apPreviewName||aid,path:b.dataset.apPreviewPath||'',mediaType:b.dataset.apPreviewType||'',attempt:1}]};
     if(typeof previewArtifact==='function')previewArtifact(runObj,aid,b);
   });
   root.querySelectorAll('[data-ui-gallery-artifact]').forEach(async box=>{
